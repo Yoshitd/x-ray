@@ -2,7 +2,8 @@
 import * as THREE from './lib/three.js';
 import { FINISHES, finishOf } from './kinds.js';
 import { copies } from './model.js';
-import { solid, move, map, paint, alongX, alongZ, upsideDown, oval, facets, roundRect, ridged, lathe, body, extrude, sweep, curve, corner, shade, outward } from './solid.js';
+import { line as strokes, lineWidth } from './letters.js';
+import { solid, move, map, paint, alongX, alongZ, upsideDown, oval, facets, roundRect, ridged, lathe, body, extrude, tray, skin, sweep, curve, corner, shade, outward } from './solid.js';
 
 const TAU = Math.PI * 2;
 const V2 = (p) => new THREE.Vector2(p[0], p[1]);
@@ -83,6 +84,14 @@ function rng(seed) { let s = seed >>> 0 || 1; return () => ((s = Math.imul(s ^ (
 /** Stretches a solid to exactly fill its box. */
 const fit = (size, s) => { const b = [0, 1, 2].map((i) => { let a = Infinity, z = -Infinity; for (const p of s.v) { a = Math.min(a, p[i]); z = Math.max(z, p[i]); } return [(a + z) / 2, size[i] / ((z - a) || 1)]; }); return map(s, (p) => p.map((v, i) => (v - b[i][0]) * b[i][1])); };
 
+/** An outline of the person's own points, stretched to the box; smooth: a round line through them. */
+function drawn(points, x, z, smooth) {
+  let line = points; const same = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6; if (same(line[0], line.at(-1))) line = line.slice(0, -1);
+  if (smooth && line.length > 3) { const k = line.length, round = curve([line[k - 2], line[k - 1], ...line, line[0], line[1]], 5); line = round.slice(10, 10 + 5 * k); }
+  const xs = line.map((p) => p[0]), zs = line.map((p) => p[1]), [a, b, c, d] = [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)];
+  return line.map(([u, w]) => [((u - a) / ((b - a) || 1) - 0.5) * x, ((w - c) / ((d - c) || 1) - 0.5) * z]);
+}
+
 const BUILD = {
   box: boxSolid,
   cylinder: (size, m) => body({ h: size[1], outline: roundOutline(size, m), topScale: m.top ?? 1, bevel: m.round ?? small(size) * 0.06, wall: Math.min(m.wall ?? 0, small(size) * 0.45), open: m.open ?? 'none' }),
@@ -93,9 +102,8 @@ const BUILD = {
     const n = 14, k = z / x, r = x / 2, w = Math.min(wall, r * 0.4, y * 0.4), arc = (rr, h) => Array.from({ length: n + 1 }, (_, i) => { const a = i / n * TAU / 4; return [Math.cos(a) * rr, -y / 2 + Math.sin(a) * h]; });
     return [map(lathe(w ? [...arc(r, y), ...arc(r - w, y - w).reverse()] : [[0, -y / 2], ...arc(r, y)]), ([a, b, c]) => [a, b, c * k])];
   },
-  plate: ([x, h, z], { holes = [], disc = 0, round, points }) => {
-    let line = points?.length > 2 ? points : disc ? oval(x / 2, z / 2, 64) : roundRect(x, z, round ?? Math.min(x, z) * 0.06, 6);
-    if (points?.length > 2) { const xs = line.map((p) => p[0]), zs = line.map((p) => p[1]), [a, b, c, d] = [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)]; line = line.map(([u, w]) => [((u - a) / ((b - a) || 1) - 0.5) * x, ((w - c) / ((d - c) || 1) - 0.5) * z]); }
+  plate: ([x, h, z], { holes = [], disc = 0, round, points, smooth = 0 }) => {
+    const line = points?.length > 2 ? drawn(points, x, z, smooth) : disc ? oval(x / 2, z / 2, 64) : roundRect(x, z, round ?? Math.min(x, z) * 0.06, 6);
     const inside = ([u, w, d]) => { const r = d / 2 * 1.04; return Array.from({ length: 12 }, (_, i) => [u + Math.cos(i / 12 * TAU) * r, w + Math.sin(i / 12 * TAU) * r]).every((q) => within(q, line)); };
     const kept = []; for (const q of holes) if (inside(q) && kept.every((o) => Math.hypot(o[0] - q[0], o[1] - q[1]) > (o[2] + q[2]) / 2 * 1.04)) kept.push(q);
     return [slab(line, kept.map(([u, w, d]) => oval(d / 2, d / 2, d > Math.min(x, z) * 0.3 ? 56 : 20).map(([a, b]) => [a + u, b + w])), h, Math.min(h * 0.18, Math.min(x, z) * 0.015))];
@@ -111,6 +119,11 @@ const BUILD = {
     if (foot) path.push([-rx, -h / 2 + foot * 0.5, 0], [-rx, -h / 2, 0]);
     return [fit([w, h, d], sweep(path, flat ? flatSection(d / 2, t / 2, t * 0.42) : roundSection(d / 2, t / 2), { side: [0, 0, 1], scale: (s) => [1, 1 + (swell - 1) * Math.max(0, Math.sin(Math.PI * s)) ** 0.8] }))];
   },
+  form: (size, { sections, wall = 0, open = 'none', straight = 0 }) => {
+    const w = Math.min(wall, size[0] * 0.3, size[2] * 0.3, size[1] * 0.4), round = straight || sections.length < 3 ? sections : curve(sections, 5).map(([y, a, b, ...rest], i, all) => [y, Math.max(a, 0.01), Math.max(b, 0.01), rest[0], rest[1], Math.min(1, Math.max(0, rest[2]))]);
+    return skin(round.filter((s, i) => !i || s[0] > round[i - 1][0] + 1e-6), { wall: w && Math.max(w, Math.max(...size) * 0.008), open: w ? open : 'none' });
+  },
+  shell: ([x, h, z], { points, wall, smooth = 0 }) => [tray(points.length > 2 ? drawn(points, x, z, smooth) : roundRect(x, z, Math.min(x, z) * 0.1, 6), h, Math.max(Math.min(wall ?? Math.min(x, z) * 0.05, Math.min(x, z) * 0.2), Math.max(x, z) * 0.006), triangulate)],
   gear,
   spring: ([x, h, z], { turns = 7, wire }) => {
     const w = Math.min(wire ?? x * 0.1, x * 0.4, h / turns), r = x / 2 - w / 2, k = (z / 2 - w / 2) / r, n = Math.round(Math.min(turns * 26, 520));
@@ -156,12 +169,21 @@ const BUILD = {
     return [...paint(at(cyl(x, H * 0.78, { round: r * 0.1 }), 0, y + H * 0.55, 0).map(flat), 'steel'), ...paint(at(cyl(x * 0.93, H * 0.2, { round: r * 0.05 }), 0, y + H * 0.1, 0).map(flat), 'light'), ...paint(at(cyl(x * 0.36, H * 0.09, { round: r * 0.03 }), 0, y + H * 0.955, 0).map(flat), 'steel'),
       ...paint(at(cyl(x * 0.1, h * shaft + H * 0.1, { round: r * 0.02, n: 24 }), 0, h / 2 - (h * shaft + H * 0.1) / 2, 0).map(flat), 'steel')];
   },
-  wire: (size, { points, thick, width = 0, taper = 1 }) => [sweep(curve(points, points.length > 20 ? 3 : 8), width ? flatSection(width / 2, thick / 2, thick * 0.42) : roundSection(thick / 2, thick / 2, 14), { scale: (t) => [1 - (1 - taper) * t, width ? 1 : 1 - (1 - taper) * t] })],
+  wire: (size, { points, thick, width = 0, taper = 1, straight = 0 }) => [sweep(straight ? points : curve(points, points.length > 20 ? 3 : 8), width ? flatSection(width / 2, thick / 2, thick * 0.42) : roundSection(thick / 2, thick / 2, 14), { scale: (t) => [1 - (1 - taper) * t, width ? 1 : 1 - (1 - taper) * t] })],
   bottle: (size, { points, wall = 0, sides = 0, smooth = 0 }) => {
     let p = points[0][1] > points[points.length - 1][1] ? [...points].reverse() : points; if (smooth) p = curve(p, 6);
     const w = Math.min(wall, size[0] * 0.3), outline = (r) => (sides >= 3 ? facets(r, Math.round(sides)) : oval(r, r, 60)), line = [[0, p[0][1]], ...p];
     if (w) line.push(...[...p].reverse().map(([r, y]) => [Math.max(r - w, 0), Math.max(y, p[0][1] + w)])); line.push([0, w ? p[0][1] + w : p[p.length - 1][1]]);
     return [lathe(line, { outline })];
+  },
+  text: ([x, h, z], { text, round = 0, thick }) => {
+    const words = round ? text.split(' ') : [text], out = [], lay = (word, cx, cz, high, wide) => {
+      const k = high / 6, w = lineWidth(word), kx = Math.min(k, wide / w), t = Math.min(thick ?? Math.min(k, kx * 1.2) * 0.78, high * 0.3);
+      for (const s of strokes(word)) out.push(sweep(s.map(([a, b]) => [cx + (a - (w) / 2) * kx, 0, cz - (b - 3) * k]), flatSection(h / 2, t / 2, Math.min(h, t) * 0.12), { side: [0, 1, 0] }));
+    };
+    if (round) { const high = Math.min(x, z) * Math.min(0.15, 1.9 / words.length), rx = x / 2 - high * 0.62, rz = z / 2 - high * 0.55; words.forEach((w, i) => { const a = TAU * i / words.length; lay(w, Math.sin(a) * rx, -Math.cos(a) * rz, high, high * 1.24); }); } else lay(text, 0, 0, z * 0.9, x * 0.97);
+    const over = (i, full) => Math.max(1, out.reduce((m, s) => s.v.reduce((n, p) => Math.max(n, Math.abs(p[i])), m), 0) / (full / 2)), kx = over(0, x), kz = over(2, z);   // thick strokes stay in the box
+    return out.length ? out.map((s) => map(s, ([a, b, c]) => [a / kx, b, c / kz])) : plainBox([x, h, z]);
   },
   speaker: ([x, h, z]) => {
     const r = x / 2, top = h / 2, k = z / x, deep = h * 0.52, sq = (s) => map(s, ([a, b, c]) => [a, b, c * k]), arc = Array.from({ length: 9 }, (_, i) => { const a = Math.PI * i / 8; return [r * 0.8 + Math.cos(a) * r * 0.09, top - h * 0.1 + Math.sin(a) * h * 0.09]; });
@@ -223,18 +245,26 @@ function plan(part, cap, budget) {
   return { rows, less, total: total() };
 }
 function mesh(part, rows) {
-  const pos = [], nor = [], mat = [], loc = [], n = new THREE.Vector3(), own = finishOf(part.material), done = new Map();
+  const own = finishOf(part.material), done = new Map(), step1 = new THREE.Matrix4(); for (const { solids } of rows) if (!done.has(solids)) done.set(solids, shade(solids));
+  const corners = rows.reduce((n, r) => n + done.get(r.solids).pos.length / 3 * r.at.length, 0), pos = new Float32Array(corners * 3), nor = new Float32Array(corners * 3), mat = new Float32Array(corners), loc = new Float32Array(corners * 4); let w = 0;
   for (const { p, solids, at } of rows) {
-    const { pos: a, nor: b, mat: c } = done.get(solids) ?? done.set(solids, shade(solids)).get(solids), base = matrixOf(p.at, p.turn), mine = p.material ? finishOf(p.material) : own, spun = turned(p), folds = p.shape === 'ring' || p.shape === 'arch';
+    const { pos: a, nor: b, mat: c } = done.get(solids), base = matrixOf(p.at, p.turn), mine = p.material ? finishOf(p.material) : own, spun = turned(p), folds = p.shape === 'ring' || p.shape === 'arch' ? -1 : 0;
     for (const { step, spin } of at) {
-      M.makeRotationY(spin * Math.PI / 180).multiply(new THREE.Matrix4().makeTranslation(...step)).multiply(base);
-      for (let i = 0; i < a.length; i += 3) { P.set(a[i], a[i + 1], a[i + 2]).applyMatrix4(M); n.set(b[i], b[i + 1], b[i + 2]).transformDirection(M); pos.push(P.x, P.y, P.z); nor.push(n.x, n.y, n.z); loc.push(a[i], a[i + 1], a[i + 2], spun ? Math.abs(b[i + 1]) : folds ? -1 : 0); }
-      for (const m of c) mat.push(m === null ? mine : finishIndex.get(m));
+      const e = M.makeRotationY(spin * Math.PI / 180).multiply(step1.makeTranslation(...step)).multiply(base).elements; let m = w;
+      for (let i = 0; i < a.length; i += 3, w++) {
+        const x = a[i], y = a[i + 1], z = a[i + 2], u = b[i], v = b[i + 1], t = b[i + 2], nx = e[0] * u + e[4] * v + e[8] * t, ny = e[1] * u + e[5] * v + e[9] * t, nz = e[2] * u + e[6] * v + e[10] * t, l = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
+        pos[3 * w] = e[0] * x + e[4] * y + e[8] * z + e[12]; pos[3 * w + 1] = e[1] * x + e[5] * y + e[9] * z + e[13]; pos[3 * w + 2] = e[2] * x + e[6] * y + e[10] * z + e[14]; nor[3 * w] = nx * l; nor[3 * w + 1] = ny * l; nor[3 * w + 2] = nz * l;
+        loc[4 * w] = x; loc[4 * w + 1] = y; loc[4 * w + 2] = z; loc[4 * w + 3] = spun ? Math.abs(v) : folds;
+      }
+      for (const [id, n] of c) { mat.fill(id === null ? mine : finishIndex.get(id), m, m + n); m += n; }
     }
   }
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setAttribute('aLoc', new THREE.Float32BufferAttribute(loc, 4)); g.setAttribute('aMat', new THREE.Float32BufferAttribute(mat, 1));
-  g.computeBoundingBox(); g.computeBoundingSphere();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); g.setAttribute('aLoc', new THREE.BufferAttribute(loc, 4)); g.setAttribute('aMat', new THREE.BufferAttribute(mat, 1));
+  // Its box and the ball round it, in one go over the plain numbers.
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (let i = 0; i < pos.length; i += 3) for (let k = 0; k < 3; k++) { const v = pos[i + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
+  const mid = lo.map((v, k) => (v + hi[k]) / 2); let far = 0; for (let i = 0; i < pos.length; i += 3) { const a = pos[i] - mid[0], b = pos[i + 1] - mid[1], c = pos[i + 2] - mid[2], d = a * a + b * b + c * c; if (d > far) far = d; }
+  g.boundingBox = new THREE.Box3(new THREE.Vector3(...lo), new THREE.Vector3(...hi)); g.boundingSphere = new THREE.Sphere(new THREE.Vector3(...mid), Math.sqrt(far));
   if (!(g.boundingSphere.radius > 0) || !Number.isFinite(g.boundingSphere.radius)) throw new Error(`${part.id} has no shape`);
   return g;
 }

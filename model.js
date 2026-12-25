@@ -9,7 +9,8 @@ import { warnings } from './dangers.js';
  * @typedef {{id:string, name:string, does:string, material:string, sure:'seen'|'likely'|'guess',
  *   pieces:Piece[], size:Vec, at:Vec, turn:Vec, out:Vec, layer:number, inside?:string, count?:number}} Part
  *   size: the box round all pieces, in the part's own axes, centred on its origin. out: where the part goes when taken apart. layer: 0 leaves first.
- * @typedef {{name:string, lang:'en'|'bg', sure:number, summary:string, how:string, parts:Part[], safety:string[], look?:{yaw:number, pitch:number, cut?:'x'|'y'|'z', apart?:{yaw:number, pitch:number}}}} Model
+ * @typedef {{name:string, lang:'en'|'bg', sure:number, summary:string, how:string, parts:Part[], safety:string[], sources?:{title:string, url:string}[], look?:{yaw:number, pitch:number, cut?:'x'|'y'|'z', apart?:{yaw:number, pitch:number}}}} Model
+ *   sources: pages Claude read before it drew.
  *   look: where to stand. apart: where to stand once it is taken apart.
  * @typedef {{kind:'model', model:Model, dropped:number, mended:number} | {kind:'refused', why:string} | {kind:'unusable', why:string}} Parsed
  */
@@ -38,8 +39,10 @@ function vec(x, d) {
 const list = (x, n, len) => (Array.isArray(x) ? x : []).slice(0, len).map((p) => (Array.isArray(p) ? p.slice(0, n).map((v) => num(v, NaN)) : [])).filter((p) => p.length === n && p.every(Number.isFinite)).map((p) => p.map((v) => r3(clamp(v, -1e5, 1e5))));
 
 const RULES = {
+  text: (x) => text(x, 60) || undefined,
   points2: (x) => { const p = list(x, 2, LIMITS.points); return p.length > 1 ? p : undefined; },
   points3: (x) => { const p = list(x, 3, LIMITS.points); return p.length > 1 ? p : undefined; },
+  sections: (x) => { const p = (Array.isArray(x) ? x : []).map((q) => (Array.isArray(q) ? [q[0], q[1], q[2], q[3] ?? 0, q[4] ?? 0, q[5] ?? 0.3] : q)), s = list(p, 6, 24).map(([y, w, d, a, b, c]) => [y, Math.max(Math.abs(w), 0.01), Math.max(Math.abs(d), 0.01), a, b, clamp(c, 0, 1)]).sort((a, b) => a[0] - b[0]).filter((q, i, all) => !i || q[0] > all[i - 1][0]); return s.length > 1 ? s : undefined; },
   holes: (x) => { const p = list(x, 3, 30).filter((h) => h[2] > 0); return p.length ? p : undefined; },
 };
 function parseMore(shape, more) {
@@ -51,7 +54,7 @@ function parseMore(shape, more) {
   }
   return out;
 }
-const NEEDS = { wire: 'points', bottle: 'points' };
+const NEEDS = { wire: 'points', bottle: 'points', form: 'sections', shell: 'points', text: 'text' };
 
 const box = (points, pad = 0) => [0, 1, 2].map((i) => { const v = points.map((p) => p[i]); return [Math.min(...v) - pad, Math.max(...v) + pad]; });
 
@@ -66,13 +69,17 @@ function parsePiece(raw, isPart) {
   let at = isPart ? [0, 0, 0] : vec(raw.at, [0, 0, 0]); const turn = isPart ? [0, 0, 0] : vec(raw.turn, [0, 0, 0]).map((a) => r3(a % 360));
   if (shape === 'wire') {
     const long = Math.max(...box(more.points).map(([a, z]) => z - a)); more.points = more.points.filter((p, i, all) => !i || Math.hypot(...p.map((v, k) => v - all[i - 1][k])) > long * 0.002); if (more.points.length < 2) return null;
-    const t = more.thick = Math.max(more.thick ?? 1, r3(long * 0.002), 0.01), b = box(more.points, Math.max(t, more.width ?? 0) / 2), mid = b.map(([a, z]) => (a + z) / 2);
+    const t = more.thick = Math.max(more.thick ?? 1, r3(long * 0.002), 0.01), upright = Math.abs(more.points[1][1] - more.points[0][1]) >= 0.9 * Math.hypot(...more.points[1].map((v, k) => v - more.points[0][k])), b = box(more.points, t / 2).map(([a, z], i) => { const w = Math.max(0, (more.width ?? 0) - t) / 2 * (i === (upright ? 0 : 1) ? 1 : 0); return [a - w, z + w]; }), mid = b.map(([a, z]) => (a + z) / 2);
     size = b.map(([a, z]) => z - a);
     if (mid.some((m) => Math.abs(m) > 1e-3)) { more.points = more.points.map((p) => p.map((v, i) => r3(v - mid[i]))); at = add(at, rotate(mid, turn)); }
   }
   if (shape === 'bottle') {
     const r = Math.max(...more.points.map((p) => Math.abs(p[0]))), ys = more.points.map((p) => p[1]), lo = Math.min(...ys), hi = Math.max(...ys), mid = (lo + hi) / 2;
     size = [2 * r, hi - lo, 2 * r]; more.points = more.points.map(([a, y]) => [Math.abs(a), r3(y - mid)]); if (Math.abs(mid) > 1e-3) at = add(at, rotate([0, mid, 0], turn));
+  }
+  if (shape === 'form') {
+    const q = more.sections, span = (i, j) => [Math.min(...q.map((c) => c[j] - c[i] / 2)), Math.max(...q.map((c) => c[j] + c[i] / 2))], b = [span(1, 3), [q[0][0], q.at(-1)[0]], span(2, 4)], mid = middle(b);
+    size = spans(b); more.sections = q.map(([y, w, d, a, c, k]) => [y - mid[1], w, d, a - mid[0], c - mid[2], k].map(r3)); if (mid.some((m) => Math.abs(m) > 1e-3)) at = add(at, rotate(mid, turn));
   }
   if (!size || size.some((n) => !Number.isFinite(n))) return null;
   size = size.map((n) => clamp(Math.abs(n), 0, 1e5));
@@ -175,6 +182,8 @@ export function spread(parts) {
   for (const p of parts) p.out = p.out.map(r3);
 }
 
+/** An address that is safe to put in a link, or ''. */
+const webAddress = (x) => { try { const u = new URL(String(x)); return u.protocol === 'https:' || u.protocol === 'http:' ? u.href.slice(0, 500) : ''; } catch { return ''; } };
 /** Warnings may come as a text, a list, or either of them wrapped in objects. */
 const notesIn = (x, depth = 0) => (typeof x === 'string' ? [x] : x && typeof x === 'object' && depth < 3 ? Object.values(x).flatMap((v) => notesIn(v, depth + 1)) : []);
 /** 0 to 1, also from 90 or "90%". */
@@ -199,6 +208,7 @@ export function parseModel(raw, { saved = false } = {}) {
   const notes = [...new Set(notesIn(raw.safety).map((n) => text(n, TEXT.safety)).filter(Boolean))].slice(0, 20);
   const safety = warnings(notes, [raw.name, raw.summary, raw.how, ...parts.flatMap((p) => [p.name, p.does, p.material, ...p.pieces.map((q) => q.material)])].map((t) => text(t, 4000)).filter(Boolean), lang);
   const model = { name: text(raw.name, TEXT.name) || (lang === 'bg' ? 'Предмет без име' : 'Unnamed Object'), lang, sure: r3(share(raw.sure)), summary: text(raw.summary, TEXT.summary), how: text(raw.how, TEXT.how), parts, safety };
+  const sources = (Array.isArray(raw.sources) ? raw.sources : []).map((x) => ({ title: text(x?.title, 120), url: webAddress(x?.url) })).filter((x) => x.url).slice(0, 8); if (sources.length) model.sources = sources;
   const stand = (l) => ({ yaw: num(l.yaw, 32) % 360, pitch: clamp(num(l.pitch, 18), -80, 80) });
   if (raw.look && typeof raw.look === 'object') model.look = { ...stand(raw.look), ...(raw.look.apart && typeof raw.look.apart === 'object' && { apart: stand(raw.look.apart) }), ...(['x', 'y', 'z'].includes(raw.look.cut) && { cut: raw.look.cut }) };
   return { kind: 'model', model, dropped: given.length - parts.length, mended: fix.mended };

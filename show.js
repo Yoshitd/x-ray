@@ -53,7 +53,7 @@ export function createShow({ onPick, onDrawable }) {
   function wake() { dirty = true; settled = false; if (!raf) { last = 0; raf = requestAnimationFrame(tick); } }
   function tick(now) {
     raf = 0; if (!live() || !box.w) return; const dt = last ? Math.min(400, now - last) : 16;
-    if (last && dirty) quickly = clamp(quickly * (dt > 42 ? 0.86 : dt < 22 ? 1.05 : 1), 0.45, Math.min(2, devicePixelRatio || 1));   // coarser while moving on a slow machine, sharp once still
+    if (last && dirty) quickly = clamp(quickly * (dt > 42 ? 0.86 : dt < 22 ? 1.05 : 1), 0.45, Math.min(1.5, devicePixelRatio || 1));   // coarser while moving, sharp once still: nobody sees the difference in a moving dot, and it is about half the work
     last = now;
     if (goal) { const k = goal.ms ? clamp((goal.at += dt) / goal.ms, 0, 1) : 1; s[goal.key] = lerp(goal.from, goal.to, goal.even ? k : smooth(k)); rows.clear(); if (k >= 1) { const then = goal.then; goal = null; then?.(); } dirty = true; }
     const want = wants(); if (want) { const k = still.matches ? 1 : 1 - Math.exp(-dt / 160); for (const a of ['yaw', 'pitch']) { const d = want[a] - s[a]; if (Math.abs(d) > 0.05) { s[a] += d * k; dirty = true; } else if (d) s[a] = want[a]; } }
@@ -160,6 +160,10 @@ const running = goal && !goal.quiet, back = v > (s.mode === 'cut' ? 250 : 500), 
       numbers = new Map(order(model).map((p, i) => [p.id, i + 1])); if (!stage || s.why === 'no-3d' || !load()) return; measure(); if (looks) { s.yaw = looks.whole.yaw; s.pitch = looks.whole.pitch; } press(); sync(); wake();
       if (go) pressT = setTimeout(() => run('t', 1, { even: true }), still.matches ? 0 : 700);
     },
+    /** The same object, drawn better: everything stays as the person left it. */
+    swap(model) {
+      if (!live()) return api.open(model, { play: false }); const has = (id) => (model.parts.some((p) => p.id === id) ? id : null); s.model = model; s.selected = has(s.selected); s.alone = has(s.alone); numbers = new Map(order(model).map((p, i) => [p.id, i + 1])); side = new Map(); rows = new Map(); if (load()) measure();
+    },
     select(id) { if (id === s.selected) id = null; s.selected = id; if (s.alone && id && id !== s.alone) s.alone = null; onPick(id ? s.model.parts.find((p) => p.id === id) : null); wake(); },
     alone(id) { s.alone = id; if (id && s.selected !== id) { s.selected = id; } onPick(s.selected ? s.model.parts.find((p) => p.id === s.selected) : null); s.zoom = 1; s.pan = [0, 0]; rows.clear(); wake(); },
     colours() { stage?.colours(inks()); wake(); },
@@ -169,13 +173,19 @@ const running = goal && !goal.quiet, back = v > (s.mode === 'cut' ? 250 : 500), 
   return api;
 }
 
-/** Small pictures for the shelf, drawn one at a time while nothing else happens. */
+/** A short name for what a model looks like, so that a picture is made again only when it would differ. */
+const marks = new WeakMap(), markOf = (m) => { let k = marks.get(m); if (!k) { let h = 5381; const t = JSON.stringify(m.parts) + JSON.stringify(m.look ?? ''); for (let i = 0; i < t.length; i++) h = Math.imul(h, 33) ^ t.charCodeAt(i); marks.set(m, k = `${(h >>> 0).toString(36)}${t.length.toString(36)}`); } return k; };
+const SHELF = 'xray-small', KEPT = 60;
+
+/** Small pictures for the shelf, drawn one at a time while nothing else happens, and kept in this browser for the next visit. */
 export function createThumbs(onReady) {
-  const done = new Map(), queue = [], failed = new Set(); let stage = null, canvas = null, timer = null;
+  const queue = [], failed = new Set(); let stage = null, canvas = null, timer = null, done = new Map();
+  try { done = new Map(JSON.parse(localStorage.getItem(SHELF) ?? '[]')); } catch { /* drawn again */ }
+  const save = () => { try { localStorage.setItem(SHELF, JSON.stringify([...done].slice(-KEPT))); } catch { /* no room: drawn again next time */ } };
   const work = () => {
     timer = null; const job = queue.shift(); if (!job) return;
-    try { if (!stage) { canvas = document.createElement('canvas'); stage = createStage(canvas); stage.dots(3); } stage.colours(inks()); stage.resize(150, 150, { padX: 10, padY: 10 }); stage.setModel(job.model); const l = looksFor(job.model, 1).whole; stage.render({ explode: 0, cut: null, selected: null, alone: null, zoom: 1, pan: [0, 0], ...l }, 1.4); done.set(job.key, canvas.toDataURL('image/png')); onReady(); } catch (e) { console.warn('no small picture', e); failed.add(job.key); }
-    if (queue.length) timer = setTimeout(work, 60); else { stage?.dispose(); stage = null; }
+    try { if (!stage) { canvas = document.createElement('canvas'); stage = createStage(canvas); stage.dots(3); } stage.colours(inks()); stage.resize(150, 150, { padX: 10, padY: 10 }); stage.setModel(job.model); const l = looksFor(job.model, 1).whole; stage.render({ explode: 0, cut: null, selected: null, alone: null, zoom: 1, pan: [0, 0], ...l }, 1.4); done.set(job.key, canvas.toDataURL('image/webp', 0.85)); onReady(); } catch (e) { console.warn('no small picture', e); failed.add(job.key); }
+    if (queue.length) timer = setTimeout(work, 60); else { stage?.dispose(); stage = null; save(); }
   };
-  return { get(item) { const key = `${document.body.dataset.theme}|${item.id}`; if (!done.has(key) && !failed.has(key) && canDraw() && !queue.some((q) => q.key === key)) { queue.push({ key, model: item.model }); timer ??= setTimeout(work, 400); } return done.get(key) ?? null; } };
+  return { get(item) { const key = `${document.body.dataset.theme}|${markOf(item.model)}`; if (!done.has(key) && !failed.has(key) && canDraw() && !queue.some((q) => q.key === key)) { queue.push({ key, model: item.model }); timer ??= setTimeout(work, 400); } return done.get(key) ?? null; } };
 }

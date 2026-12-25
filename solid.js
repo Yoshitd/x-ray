@@ -46,11 +46,35 @@ export function loft(rings, { loop = false } = {}) {
   }
   return outward(clean(solid(v, f)));
 }
-/** Welds equal points and drops triangles that lost their area. */
-function clean(s, tol = 1e-7) {
-  const at = new Map(), to = [], v = []; const big = Math.max(1e-9, ...s.v.map((p) => Math.max(Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2])))), q = big * tol;
-  s.v.forEach((p, i) => { const k = p.map((x) => Math.round(x / q)).join(); if (!at.has(k)) { at.set(k, v.length); v.push(p); } to[i] = at.get(k); });
-  return solid(v, s.f.map((t) => t.map((i) => to[i])).filter(([a, b, c]) => a !== b && b !== c && a !== c), s.m);
+/** Welds equal points and drops triangles that lost their area: {xyz, f} as flat lists, keep: which points stayed. The table is a plain hash of whole numbers, because this runs over every point of a drawing. */
+function weld(s, tol = 1e-7) {
+  const n = s.v.length, at = new Float64Array(n * 3); let big = 1e-9; for (let i = 0, w = 0; i < n; i++) { const p = s.v[i]; for (let k = 0; k < 3; k++, w++) { const x = at[w] = p[k], a = x < 0 ? -x : x; if (a > big) big = a; } }
+  const q = big * tol, grid = new Int32Array(n * 3), to = new Int32Array(n), keep = new Int32Array(n), xyz = new Float64Array(n * 3); let bits = 4, points = 0; while (1 << bits < n * 2) bits++;
+  for (let i = 0; i < n * 3; i++) grid[i] = Math.round(at[i] / q);
+  const table = new Int32Array(1 << bits), mask = (1 << bits) - 1;   // 0: free, otherwise the number of a point plus one
+  for (let i = 0; i < n; i++) {
+    const o = 3 * i, x = grid[o], y = grid[o + 1], z = grid[o + 2]; let h = Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791); h = (h ^ h >>> 15) & mask;
+    for (;;) { const k = table[h]; if (!k) { table[h] = i + 1; to[i] = points; keep[points] = i; xyz[3 * points] = at[o]; xyz[3 * points + 1] = at[o + 1]; xyz[3 * points + 2] = at[o + 2]; points++; break; } const r = 3 * (k - 1); if (grid[r] === x && grid[r + 1] === y && grid[r + 2] === z) { to[i] = to[k - 1]; break; } h = h + 1 & mask; }
+  }
+  const f = new Int32Array(s.f.length * 3); let w = 0; for (let i = 0; i < s.f.length; i++) { const t = s.f[i], x = to[t[0]], y = to[t[1]], z = to[t[2]]; if (x !== y && y !== z && x !== z) { f[w] = x; f[w + 1] = y; f[w + 2] = z; w += 3; } }
+  return { xyz, f: f.subarray(0, w), points, keep };
+}
+/** The same as a solid. */
+function clean(s, tol) { const { f, points, keep } = weld(s, tol), v = new Array(points), t = new Array(f.length / 3); for (let i = 0; i < points; i++) v[i] = s.v[keep[i]]; for (let i = 0; i < t.length; i++) t[i] = [f[3 * i], f[3 * i + 1], f[3 * i + 2]]; return solid(v, t, s.m); }
+
+/** An outline between an oval (0) and a rectangle (1), with its points spread by angle, so that outlines of different squareness match up. */
+export const squarish = (w, d, square, n = 48) => { const e = 1 - square * 0.86; return Array.from({ length: n }, (_, i) => { const a = TAU * i / n, c = Math.cos(a), s = Math.sin(a); return [Math.sign(c) * Math.abs(c) ** e * w / 2, Math.sign(s) * Math.abs(s) ** e * d / 2]; }); };
+
+/** A skin over sections [y, w, d, x, z, square]. wall: hollow. open: which ends are missing. */
+export function skin(sections, { wall = 0, open = 'none', n = 48 } = {}) {
+  const ring = ([y, w, d, x, z, k], inset = 0, at = y) => ({ p: squarish(Math.max(w - 2 * inset, w * 0.04), Math.max(d - 2 * inset, d * 0.04), k, n).map(([a, b]) => [a + x, b + z]), y: at });
+  const outer = sections.map((s) => ring(s)); if (!wall) return [loft(outer)];
+  const lo = sections[0][0], hi = sections.at(-1)[0], a = open === 'bottom' || open === 'both' ? lo : lo + wall, b = open === 'top' || open === 'both' ? hi : hi - wall;
+  const within = sections.filter((s) => s[0] > a && s[0] < b), end = (y) => { const j = Math.max(1, sections.findIndex((s) => s[0] >= y)), [p, q] = [sections[j - 1], sections[j]], t = (y - p[0]) / (q[0] - p[0]); return p.map((v, i) => v + (q[i] - v) * t); };
+  const inner = [end(a), ...within, end(b)].map((s) => ring(s, wall));
+  if (open === 'both') return [loft([...outer, ...inner.reverse()], { loop: true })];
+  if (open === 'none') return [join(loft(outer), inward(loft(inner)))];
+  return [open === 'top' ? loft([...outer, ...inner.reverse()]) : loft([...inner.reverse(), ...outer])];
 }
 
 /** Turned on a lathe. pts: [radius, y] along the outline. closed: the outline is itself a loop (a ring), otherwise both ends reach the axis. */
@@ -77,13 +101,15 @@ export function body({ h, outline, topScale = 1, bevel = 0, wall = 0, open = 'no
   return [open === 'bottom' ? upsideDown(cup) : cup];
 }
 
+/** Pulls an outline (counted against the clock) in by d, mitred, limited at sharp corners. */
+const inset = (p, d) => p.map((q, i) => {
+  const a = p[(i + p.length - 1) % p.length], b = p[(i + 1) % p.length], n = (u, w) => { const dx = w[0] - u[0], dz = w[1] - u[1], l = Math.hypot(dx, dz) || 1; return [-dz / l, dx / l]; };
+  const n1 = n(a, q), n2 = n(q, b), mx = n1[0] + n2[0], mz = n1[1] + n2[1], l2 = mx * mx + mz * mz || 1, k = Math.min(2 * d / l2, 1.6 * d); return [q[0] + mx * k, q[1] + mz * k]; });
+
 /** A flat outline pushed up along y, with holes and a small bevel. triangulate(outline, holes) comes from the caller. */
 export function extrude(outline, holes, h, bevel, triangulate) {
   const area = (p) => p.reduce((s, [x, z], i) => { const [a, b] = p[(i + 1) % p.length]; return s + x * b - a * z; }, 0);
   const ccw = (p) => (area(p) < 0 ? [...p].reverse() : p), loops = [ccw(outline), ...holes.map((q) => ccw(q).reverse())];
-  const inset = (p, d) => p.map((q, i) => {   // mitred, limited at sharp corners
-    const a = p[(i + p.length - 1) % p.length], b = p[(i + 1) % p.length], n = (u, w) => { const dx = w[0] - u[0], dz = w[1] - u[1], l = Math.hypot(dx, dz) || 1; return [-dz / l, dx / l]; };
-    const n1 = n(a, q), n2 = n(q, b), mx = n1[0] + n2[0], mz = n1[1] + n2[1], l2 = mx * mx + mz * mz || 1, k = Math.min(2 * d / l2, 1.6 * d); return [q[0] + mx * k, q[1] + mz * k]; });
   const b = Math.min(bevel, h * 0.45), levels = b > 0 ? [[b, -h / 2], [0, -h / 2 + b], [0, h / 2 - b], [b, h / 2]] : [[0, -h / 2], [0, h / 2]];
   const v = [], f = []; const total = loops.reduce((s, p) => s + p.length, 0);
   for (const [d, y] of levels) for (const p of loops) for (const [x, z] of d ? inset(p, d) : p) v.push([x, y, z]);
@@ -91,6 +117,16 @@ export function extrude(outline, holes, h, bevel, triangulate) {
   for (const p of loops) { for (let j = 0; j < levels.length - 1; j++) for (let i = 0; i < p.length; i++) { const a = j * total + base + i, c = j * total + base + (i + 1) % p.length; f.push([a, a + total, c], [c, a + total, c + total]); } base += p.length; }
   const top = (levels.length - 1) * total, tris = triangulate(loops[0], loops.slice(1));
   for (const [a, c, e] of tris) { f.push([a, c, e], [top + a, top + e, top + c]); }
+  return outward(solid(v, f));
+}
+
+/** A tray: the outline as its floor and rim, h deep, open on top. */
+export function tray(outline, h, wall, triangulate) {
+  const area = (p) => p.reduce((s, [x, z], i) => { const [a, b] = p[(i + 1) % p.length]; return s + x * b - a * z; }, 0), line = area(outline) < 0 ? [...outline].reverse() : outline, n = line.length, b = Math.min(wall * 1.2, h * 0.3), floor = Math.min(wall, h * 0.5);
+  const levels = [[b, -h / 2], [b * 0.3, -h / 2 + b * 0.3], [0, -h / 2 + b], [0, h / 2], [wall, h / 2], [wall, -h / 2 + floor]], v = [], f = [];
+  for (const [d, y] of levels) for (const [x, z] of d ? inset(line, d) : line) v.push([x, y, z]);
+  for (let j = 0; j < levels.length - 1; j++) for (let i = 0; i < n; i++) { const a = j * n + i, c = j * n + (i + 1) % n; f.push([a, a + n, c], [c, a + n, c + n]); }
+  const top = (levels.length - 1) * n; for (const [a, c, e] of triangulate(line, [])) { f.push([a, c, e], [top + a, top + e, top + c]); }
   return outward(solid(v, f));
 }
 
@@ -126,14 +162,25 @@ export function leaks(s) {
   return [...seen.values()].filter(Boolean).length;
 }
 
-/** Triangle soup with normals that are smooth across gentle bends and sharp across corners. */
+/** Triangle soup with normals that are smooth across gentle bends and sharp across corners. mat: [finish, how many corners] in order. */
 export function shade(solids, { crease = 32 } = {}) {
-  const pos = [], nor = [], mat = [], limit = Math.cos(crease * Math.PI / 180);
-  for (const raw of solids) {
-    const s = clean(raw), fn = s.f.map(([a, b, c]) => cross(sub(s.v[b], s.v[a]), sub(s.v[c], s.v[a]))), fu = fn.map(unit), round = s.v.map(() => []);
-    s.f.forEach((t, i) => t.forEach((p) => round[p].push(i)));
-    s.f.forEach((t, i) => { for (const p of t) { let n = [0, 0, 0]; for (const j of round[p]) if (dot(fu[i], fu[j]) > limit) n = [n[0] + fn[j][0], n[1] + fn[j][1], n[2] + fn[j][2]]; pos.push(...s.v[p]); nor.push(...unit(n)); mat.push(raw.m); } });
+  const limit = Math.cos(crease * Math.PI / 180), all = solids.map((raw) => weld(raw)), corners = all.reduce((n, s) => n + s.f.length, 0), out = { pos: new Float64Array(corners * 3), nor: new Float64Array(corners * 3), mat: all.map((s, i) => [solids[i].m, s.f.length]) }; let w = 0;
+  for (const s of all) w = shadeOne(s, limit, out.pos, out.nor, w);
+  return out;
+}
+function shadeOne({ xyz, f, points }, limit, pos, nor, w) {
+  const n = f.length / 3, N = new Float64Array(n * 3), U = new Float64Array(n * 3), start = new Int32Array(points + 1), round = new Int32Array(n * 3), fill = new Int32Array(points);
+  for (let i = 0; i < n * 3; i += 3) {
+    const a = 3 * f[i], b = 3 * f[i + 1], c = 3 * f[i + 2], ux = xyz[b] - xyz[a], uy = xyz[b + 1] - xyz[a + 1], uz = xyz[b + 2] - xyz[a + 2], vx = xyz[c] - xyz[a], vy = xyz[c + 1] - xyz[a + 1], vz = xyz[c + 2] - xyz[a + 2], x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx, l = Math.sqrt(x * x + y * y + z * z) || 1;
+    N[i] = x; N[i + 1] = y; N[i + 2] = z; U[i] = x / l; U[i + 1] = y / l; U[i + 2] = z / l; start[f[i] + 1]++; start[f[i + 1] + 1]++; start[f[i + 2] + 1]++;
   }
-  return { pos, nor, mat };
+  for (let p = 0; p < points; p++) start[p + 1] += start[p];   // which faces meet at a point: round[start[p]] up to start[p + 1]
+  for (let i = 0; i < n * 3; i++) { const p = f[i]; round[start[p] + fill[p]++] = i - i % 3; }
+  for (let i = 0; i < n * 3; i++, w += 3) {
+    const t = i - i % 3, ax = U[t], ay = U[t + 1], az = U[t + 2], p = f[i]; let x = 0, y = 0, z = 0;
+    for (let r = start[p], end = start[p + 1]; r < end; r++) { const j = round[r]; if (ax * U[j] + ay * U[j + 1] + az * U[j + 2] > limit) { x += N[j]; y += N[j + 1]; z += N[j + 2]; } }
+    const l = Math.sqrt(x * x + y * y + z * z) || 1, o = 3 * p; pos[w] = xyz[o]; pos[w + 1] = xyz[o + 1]; pos[w + 2] = xyz[o + 2]; nor[w] = x / l; nor[w + 1] = y / l; nor[w + 2] = z / l;
+  }
+  return w;
 }
 export { corner, outward };

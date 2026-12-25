@@ -89,3 +89,7 @@ dialog form{display:block}.x-new{user-select:none}.x-drop{border:2px dashed var(
 }
 @media(prefers-reduced-motion:reduce){.x-main{scroll-behavior:auto}}
 .x-settings .ct-note{margin-top:18px}
+
+.x-work { display: flex; gap: 12px; align-items: baseline; font-size: 14px; color: var(--accent); margin-top: 4px; }
+.x-work[hidden] { display: none; }
+.x-sources { margin: 0; padding-left: 18px; overflow-wrap: anywhere; }
