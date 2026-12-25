@@ -43,3 +43,7 @@ Then open http://localhost:8000. The built-in objects work there. Making a new o
 - Fonts: Oswald, Onest and IBM Plex Mono, under the SIL Open Font License. See `ds/fonts/LICENSES.txt`.
 - Look: the [Cutaway design system](https://github.com/Yoshitd/cutaway-design-system).
 - Bundled libraries: three.js. See `THIRD-PARTY-NOTICES.txt`.
+
+## Licence
+
+MIT. See `LICENSE`. The fonts and the bundled libraries keep their own licences. See `ds/fonts/LICENSES.txt` and `THIRD-PARTY-NOTICES.txt`.
