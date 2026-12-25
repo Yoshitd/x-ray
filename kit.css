@@ -1,0 +1,29 @@
+/* App density for Cutaway. Tokens only. Collage stays out of these screens except in empty states. */
+html,body{height:100%}
+body.ct{margin:0;font-size:16px;overflow:hidden;-webkit-user-select:none;user-select:none}
+.ct input,.ct textarea,.ct [contenteditable],.k-text{-webkit-user-select:text;user-select:text}
+.ct button{font-family:inherit}
+[hidden]{display:none!important}
+.k-app{height:100%;display:flex;flex-direction:column;min-height:0}
+.k-drag{app-region:drag;-webkit-app-region:drag}.k-drag :is(button,input,a,select,label){app-region:no-drag;-webkit-app-region:no-drag}
+.k-strip{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding:8px 16px;background:var(--accent-deep);color:var(--ink);font-size:14px}
+[data-theme=paper] .k-strip{color:var(--ink)}
+.ct .k-sm{min-height:36px;padding:0 14px;font-size:14px}
+.ct .k-icon{display:inline-grid;place-items:center;width:36px;height:36px;padding:0;border:0;border-radius:var(--radius-sharp);background:transparent;color:inherit;cursor:pointer;flex:none}
+.ct .k-icon:hover,.ct .k-icon[aria-pressed=true]{background:var(--surface)}
+.k-icon svg,.k-svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.k-link{background:none;border:0;padding:4px 2px;color:var(--accent-text);font:600 14px/1.3 var(--font-body);cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.ct .k-input{min-height:40px;font-size:15px;padding:0 12px}
+kbd{font:600 13px/1 var(--font-mono);padding:3px 6px;border:1.5px solid var(--line);border-radius:3px;white-space:nowrap}
+.k-toasts{position:fixed;left:50%;bottom:18px;translate:-50% 0;display:grid;gap:8px;z-index:50;width:max-content;max-width:calc(100vw - 32px)}
+.k-toast{display:flex;gap:14px;align-items:center;padding:10px 14px;background:var(--scrap);color:var(--on-scrap);border:2px solid var(--on-scrap);border-radius:var(--radius-sharp);box-shadow:4px 4px 0 var(--shadow-ink);font-size:14px}
+.k-toast .k-link{color:var(--scrap-accent)}
+.k-step{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:12px;align-items:start;padding:14px 0;border-bottom:1px solid var(--line);list-style:none}
+.k-step p{font-size:14px;color:var(--ink-muted)}.k-step .k-log:empty{display:none}.k-step .k-log{margin-top:6px;overflow-wrap:anywhere;color:var(--ink)}
+.k-mark{width:18px;height:18px;margin-top:3px;border:2px solid var(--line);border-radius:50%}
+.k-step[data-state=done] .k-mark{background:var(--good);border-color:var(--good)}
+.k-step[data-state=error] .k-mark{background:var(--danger);border-color:var(--danger-text)}
+.k-steps{margin:0;padding:0}
+dialog.ct{padding:22px 24px;border:2px solid var(--line);border-radius:var(--radius-sharp);background:var(--surface);color:var(--ink);box-shadow:var(--shadow-hard);width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 48px);overflow:auto}
+dialog.ct::backdrop{background:#04060fb0}
+::-webkit-scrollbar{width:11px;height:11px}::-webkit-scrollbar-thumb{background:var(--line);border:3px solid var(--bg);border-radius:8px}::-webkit-scrollbar-track{background:transparent}
